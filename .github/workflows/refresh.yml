@@ -1,0 +1,77 @@
+name: Refresh public Jams guide
+on:
+  schedule:
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['health.json']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-guide
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test filtering and failure preservation
+        run: python3 -m unittest -v
+      - name: Fetch and build public programme metadata
+        run: python3 build_guide.py
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: public
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+        id: deployment
+
+  record_health:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+      - name: Record one successful deployment per UTC day
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os
+          from pathlib import Path
+          path = Path('health.json')
+          today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+          previous = json.loads(path.read_text()) if path.exists() else {}
+          if previous.get('date') != today:
+              path.write_text(json.dumps({'date': today, 'successful_deployment_run': os.environ['RUN_ID']}, indent=2) + '\n')
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add health.json
+          if ! git diff --cached --quiet; then
+            git commit -m 'Record daily successful guide deployment'
+            git push origin HEAD:main
+          fi
